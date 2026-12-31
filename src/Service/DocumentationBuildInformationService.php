@@ -208,7 +208,9 @@ readonly class DocumentationBuildInformationService
     /**
      * Register everything known for the former address with the repository of the build request.
      * Approval and blacklist apply to an address, so all packages of the repository move
-     * together. The caller has to make sure that it is the same repository.
+     * together. A package with a version in deletion stays and moves with a later push. A
+     * package that is registered for the new address too also stays. The caller has to make
+     * sure that it is the same repository.
      *
      * @return bool False if the registration was changed in the meantime
      */
@@ -225,15 +227,19 @@ readonly class DocumentationBuildInformationService
         }
 
         $newUrl = $deploymentInformation->repositoryUrl;
-        $registeredPackages = array_map(
-            static fn (DocumentationJar $record): string => $record->getPackageName(),
-            $this->documentationJarRepository->findBy(['repositoryUrl' => $newUrl])
+        $formerRecords = $this->documentationJarRepository->findBy(['repositoryUrl' => $formerUrl]);
+        // A push for the new address would render a version in deletion again. All versions of its
+        // package stay with it, because a package with two addresses is declined on every push.
+        $recordsInDeletion = array_filter(
+            $formerRecords,
+            static fn (DocumentationJar $record): bool => in_array($record->getStatus(), self::DELETION_STATUSES, true)
         );
-        foreach ($this->documentationJarRepository->findBy(['repositoryUrl' => $formerUrl]) as $record) {
-            // A push for the new address would render a version in deletion again
-            if (in_array($record->getStatus(), self::DELETION_STATUSES, true)
-                || in_array($record->getPackageName(), $registeredPackages, true)
-            ) {
+        $stayingPackages = array_map(
+            static fn (DocumentationJar $record): string => $record->getPackageName(),
+            [...$recordsInDeletion, ...$this->documentationJarRepository->findBy(['repositoryUrl' => $newUrl])]
+        );
+        foreach ($formerRecords as $record) {
+            if (in_array($record->getPackageName(), $stayingPackages, true)) {
                 continue;
             }
             $record->setRepositoryUrl($newUrl);

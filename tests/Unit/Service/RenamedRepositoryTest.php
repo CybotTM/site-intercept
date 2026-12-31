@@ -32,6 +32,7 @@ use App\Service\MailService;
 use App\Service\RenderDocumentationService;
 use App\Service\SlackService;
 use App\Strategy\GithubRst\StrategyResolver;
+use App\Utility\RepositoryUrlUtility;
 use Doctrine\ORM\EntityManagerInterface;
 use GuzzleHttp\Client;
 use GuzzleHttp\Exception\ConnectException;
@@ -104,6 +105,27 @@ final class RenamedRepositoryTest extends TestCase
             [self::CURRENT_URL, self::CURRENT_URL, self::FORMER_URL, self::CURRENT_URL, self::FORMER_URL, 'https://github.com/other/ext.git'],
             $this->registeredUrls()
         );
+    }
+
+    #[DataProvider('deletedStatusDataProvider')]
+    public function testAllVersionsOfAPackageInDeletionMoveWithALaterPush(int $status): void
+    {
+        $this->jars = [
+            $this->buildJar(self::FORMER_URL, 'main', 'main'),
+            $this->buildJar(self::FORMER_URL, 'main', 'main')->setPackageName('acme/in-deletion'),
+            $this->buildJar(self::FORMER_URL, '1.2.3', '1.2')->setPackageName('acme/in-deletion')->setStatus($status),
+            $this->buildJar(self::FORMER_URL, '2.0.0', '2.0')->setPackageName('acme/in-deletion'),
+        ];
+
+        $this->push(self::CURRENT_URL, [$this->repositoryResponse(self::CURRENT_URL), new Response(204)]);
+
+        $this->assertSame([self::CURRENT_URL, self::FORMER_URL, self::FORMER_URL, self::FORMER_URL], $this->registeredUrls());
+
+        // The deletion failed and a maintainer renders the version again
+        $this->buildService([new Response(204)])->renderDocumentationByDocumentationJar($this->jars[2], HistoryEntryTrigger::CLI);
+        $this->push(self::CURRENT_URL, [$this->repositoryResponse(self::CURRENT_URL), new Response(204)], packageName: 'acme/in-deletion');
+
+        $this->assertSame([self::CURRENT_URL, self::CURRENT_URL, self::CURRENT_URL, self::CURRENT_URL], $this->registeredUrls());
     }
 
     public function testDeletionDuringTheLookupIsRespected(): void
@@ -282,10 +304,10 @@ final class RenamedRepositoryTest extends TestCase
     /**
      * @param array<Response|ConnectException> $githubResponses
      */
-    private function push(string $pushedUrl, array $githubResponses, ?string $blacklistedUrl = null): void
+    private function push(string $pushedUrl, array $githubResponses, ?string $blacklistedUrl = null, string $packageName = 'acme/ext'): void
     {
-        $this->buildService($githubResponses, $blacklistedUrl)->requestDocumentationRendering(
-            new PushEvent($pushedUrl, 'main', 'https://raw.githubusercontent.com/current/ext/main/composer.json', '{}'),
+        $this->buildService($githubResponses, $blacklistedUrl, $packageName)->requestDocumentationRendering(
+            new PushEvent($pushedUrl, 'main', RepositoryUrlUtility::resolveComposerJsonUrl($pushedUrl, 'main'), '{}'),
             DocumentationRenderingTrigger::API
         );
     }
@@ -293,7 +315,7 @@ final class RenamedRepositoryTest extends TestCase
     /**
      * @param array<Response|ConnectException> $githubResponses
      */
-    private function buildService(array $githubResponses, ?string $blacklistedUrl = null): RenderDocumentationService
+    private function buildService(array $githubResponses, ?string $blacklistedUrl = null, string $packageName = 'acme/ext'): RenderDocumentationService
     {
         $entityManager = $this->createStub(EntityManagerInterface::class);
         $entityManager->method('persist')->willReturnCallback(function (object $entity): void {
@@ -327,7 +349,7 @@ final class RenamedRepositoryTest extends TestCase
         $blacklistRepository->method('isBlacklisted')->willReturnCallback(static fn (string $url): bool => $url === $blacklistedUrl);
 
         $composerJson = json_encode([
-            'name' => 'acme/ext',
+            'name' => $packageName,
             'type' => 'typo3-cms-extension',
             'require' => ['typo3/cms-core' => '^13.4'],
             'extra' => ['typo3/cms' => ['extension-key' => 'ext']],
